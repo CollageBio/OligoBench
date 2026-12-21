@@ -109,9 +109,9 @@ reference transcript. The number of scored rows can vary with transcript coverag
 ## LLM API keys
 
 OligoBench uses [Hopper](https://pypi.org/project/medicalsphere-hopper/) to
-call LLMs through a common interface. Set only the keys for providers you use
-in your private `.env` file or shell environment. The
-[template](.env.example) lists all the variables.
+call LLMs through a common interface. The paper uses the eight providers
+below. Set only the keys you need in your private `.env` file or shell
+environment.
 
 | Provider | Prefix for `--llms` | Environment variable |
 |---|---|---|
@@ -123,16 +123,9 @@ in your private `.env` file or shell environment. The
 | Alibaba Cloud | `qwen/` | `DASHSCOPE_API_KEY` |
 | Z.ai | `zai/` | `ZAI_API_KEY` |
 | Moonshot AI | `kimi/` | `MOONSHOT_API_KEY` |
-| OpenRouter | `openrouter/` | `OPENROUTER_API_KEY` |
-| Perplexity | `perplexity/` | `PERPLEXITY_API_KEY` |
-| Together AI | `together/` | `TOGETHER_API_KEY` |
 
-Together AI requires an extra SDK. For that provider, replace
-`scripts/run_experiment.sh llm-design` in step 4 with
-`uv run --with together python scripts/run_llm_design.py`.
-
-See [`configs/llms.yaml`](configs/llms.yaml) for model settings. Optional
-literature access with `--mcp` also requires `PAPERCLIP_API_KEY`.
+See [`.env.example`](.env.example) for the key template and
+[`configs/llms.yaml`](configs/llms.yaml) for model settings.
 
 ## Results and reproducibility
 
@@ -159,7 +152,3 @@ See the [experiment guide](scripts/README.md) for more options and output detail
 
 If you use OligoBench, please cite the [GitHub repository](https://github.com/CollageBio/OligoBench).
 We plan to post the paper on arXiv soon.
-
-## License
-
-[MIT](LICENSE)
