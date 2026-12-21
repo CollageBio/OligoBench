@@ -1,0 +1,57 @@
+# Local docs (papers, references)
+docs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local settings and credentials. Keep the public template at the repo root.
+.env
+.env.*
+.envrc
+.env-*
+.env~
+!/.env.example
+.aws/
+.netrc
+.pypirc
+*.key
+*.pem
+*.p12
+*.pfx
+credentials.json
+secrets.json
+secrets.yaml
+secrets.yml
+configs/*.local.*
+
+# Experiment output. Every run is a self-contained timestamped directory under
+# results/oligobench/; they hold generated feature scripts, prompt
+# payloads and scores, and are reproduced by re-running a stage rather than
+# tracked. Commit one deliberately with `git add -f` if you want it in history.
+results/
+/experiments/
+*.log
+
+# Lightning writes here when a CNN arm trains.
+lightning_logs/
+
+# macOS
+.DS_Store

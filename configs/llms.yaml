@@ -1,0 +1,343 @@
+# The models OligoBench can call, and the parameters each one takes.
+#
+# ADDING A MODEL
+#   Append an entry under `models:`. The key is "<provider>/<model>", where
+#   <model> is the id the provider itself uses. Nothing else has to change --
+#   no Python, no code review, no new branch in the caller.
+#
+#   models:
+#     openai/gpt-5.6-terra:
+#       params:
+#         max_tokens: 8192
+#
+# PARAMETERS
+#   Anything under `params` is passed to hopper. `max_tokens`, `temperature`,
+#   `reasoning` and `thinking` are hopper's canonical parameters; every other
+#   key is forwarded as a provider-specific parameter, so a parameter invented
+#   after this file was written still works without changing any code.
+#
+#   `provider_options` is the escape hatch below that: hopper hands it straight
+#   to the provider adapter without inspecting it at all.
+#
+#   For a model in hopper's registry, a parameter the model does not accept is
+#   dropped with a note rather than sent into a 400. An unregistered model runs
+#   in passthrough, where NOTHING is filtered -- there, this file is the only
+#   thing standing between you and a rejected request, so keep the notes honest.
+#
+# OVERRIDING WITHOUT EDITING THIS FILE
+#   scripts/run_experiment.sh llm-design \
+#       --llms anthropic/claude-opus-5 \
+#       --llm-param anthropic/claude-opus-5:max_tokens=16384
+#
+#   A bare --llm-param key=value applies to every selected model. Use this for
+#   one-off experiments; put anything you intend to repeat in here instead, so
+#   the record of what was run lives in git rather than in shell history.
+
+# Applied to every model, and overridden by anything a model sets itself.
+# Deliberately empty: nothing is sent that a model was not explicitly given.
+# NOTE the consequence for max_tokens -- the Anthropic Messages API REQUIRES it,
+# and a model outside hopper's registry runs in passthrough, where no default is
+# supplied on your behalf. Pass it when you need it:
+#   --llm-param anthropic/claude-opus-5:max_tokens=16384
+defaults: {}
+
+models:
+  anthropic/claude-opus-5:
+    # Current Claude models reject `temperature` outright -- deliberately unset.
+    params:
+      # Adaptive thinking: the model decides when and how deeply to think, per
+      # request. This is the only on-mode Opus 5 accepts -- the older
+      # {type: enabled, budget_tokens: N} form is rejected with a 400, so depth
+      # is controlled by effort below rather than by a token budget.
+      thinking:
+        type: adaptive
+      # Effort sits at output_config.effort. It is NOT a field inside `thinking`,
+      # and it is not top-level -- both spellings are silently wrong rather than
+      # errors, which is why this is worth stating. `max` is the ceiling of
+      # low|medium|high|xhigh|max: the most thorough setting, for when
+      # correctness matters more than cost.
+      output_config:
+        effort: max
+      # REQUIRED: the Anthropic Messages API rejects a request without it, and
+      # `defaults` above is deliberately empty, so nothing supplies one for us.
+      #
+      # 128k is Opus 5's maximum output, so this is a ceiling the model cannot
+      # reach rather than a budget it has to fit into -- deliberately NOT a
+      # limiting factor. It costs nothing to set high: max_tokens is a hard cap
+      # the model is never shown, so it bounds the response without lengthening
+      # it. (`output_config.task_budget` is the parameter the model DOES see and
+      # paces itself against; we set no such budget.)
+      #
+      # Above 21,333 the Anthropic SDK refuses a non-streaming request, so
+      # llm_designer streams past that threshold -- see _NONSTREAMING_MAX_TOKENS
+      # there. Lower this below 21,333 and the call silently reverts to the
+      # non-streaming path; both produce the same envelope either way.
+      max_tokens: 128000
+
+  anthropic/claude-fable-5:
+    # Same three parameters as claude-opus-5 above, and all three are valid
+    # here -- see that entry for what each one does. Fable 5 accepts adaptive
+    # thinking, the full low..max effort ladder, and 128k of output.
+    #
+    # THREE DIFFERENCES FROM OPUS 5, none of which change the values below:
+    #
+    #  1. Thinking is ALWAYS on. `{type: adaptive}` is accepted and is what we
+    #     send, but it is not a switch -- omitting the parameter entirely does
+    #     the same thing. Unlike Opus 5, an explicit {type: disabled} is a 400
+    #     at any effort, so there is no way to turn it off.
+    #  2. Roughly TWICE the price of Opus 5 ($10/$50 per MTok against $5/$25),
+    #     and `effort: max` is the most expensive setting on it. A sweep here
+    #     costs about double the same sweep on Opus 5.
+    #  3. Requires 30-DAY DATA RETENTION. Under zero data retention -- or any
+    #     org retention below 30 days -- EVERY request returns
+    #     400 invalid_request_error regardless of the payload. If this model
+    #     400s while Opus 5 works on the identical request, check the org's
+    #     retention setting before debugging anything here.
+    params:
+      thinking:
+        type: adaptive
+      output_config:
+        effort: max
+      max_tokens: 128000
+
+  openai/gpt-5.6-terra:
+    params: {}
+
+  openai/gpt-5.6-sol:
+    params:
+      # `max` to match Opus 5's output_config.effort -- reasoning depth is not
+      # the variable under study, so every model is asked for its deepest
+      # setting rather than a comparable-sounding one.
+      #
+      # UNVERIFIED. gpt-5.6-sol is not in hopper's registry and hopper does not
+      # enumerate OpenAI's effort ladder, so nothing checks this locally; the
+      # OpenAI family has historically documented minimal|low|medium|high. If
+      # `max` is not accepted the first call returns a 400 naming the parameter
+      # -- immediate and obvious, not a silent downgrade -- in which case revert
+      # this to `high` and note the asymmetry when models are compared.
+      reasoning:
+        effort: max
+        mode: pro
+      # Written as `max_tokens`, NOT `max_output_tokens`. hopper's OpenAI
+      # adapter targets the Responses API and renames it on the way out
+      # (_translate_params: max_tokens -> max_output_tokens), so the canonical
+      # name is the one that belongs here. Writing max_output_tokens directly
+      # would still reach the API -- it rides through as an unrecognised
+      # passthrough key -- but it would bypass hopper's canonical field, and
+      # with it the streaming switch in llm_designer, which keys off max_tokens.
+      #
+      # Matched to the Opus 5 entry above, so neither model is the one being
+      # truncated when their feature scripts are compared. UNVERIFIED here:
+      # 128k is Opus 5's documented ceiling, but gpt-5.6-sol is not in hopper's
+      # registry, so nothing checks this locally. If it exceeds what the model
+      # accepts, OpenAI rejects the first call with a 400 rather than silently
+      # truncating -- a fast, obvious failure.
+      max_tokens: 128000
+
+  google/gemini-3.1-pro-preview:
+    params: {}
+
+  google/gemini-3.7-flash:
+    # NOT in hopper's registry (which knows gemini-3-flash-preview,
+    # gemini-3.1-flash-lite-preview and gemini-3.1-pro-preview), so this runs in
+    # PASSTHROUGH: nothing below is filtered or defaulted, and this file is the
+    # only thing between these values and a 400.
+    params:
+      # Written as `reasoning: {effort: ...}`, NOT `thinking_level`. That is
+      # hopper's canonical spelling; its Google adapter translates it on the way
+      # out (_build_generation_config: reasoning.effort -> thinking_level, which
+      # is where the google-genai SDK reads it from). Writing thinking_level here
+      # would still arrive -- unrecognised keys ride through under their own name
+      # -- but it would bypass the canonical field.
+      #
+      # `high` is the deepest setting of low|medium|high, matching the intent of
+      # `effort: max` on Opus 5 and `effort: high` on gpt-5.6-sol: reasoning
+      # depth is not the variable under study, so every model is asked for its
+      # most thorough setting.
+      reasoning:
+        effort: high
+      # Written as `max_tokens`, NOT `max_output_tokens`, for the same reason --
+      # the adapter renames it into generation_config.max_output_tokens. Using
+      # the canonical name also keeps llm_designer's streaming switch working,
+      # since that keys off max_tokens.
+      #
+      # UNVERIFIED, and the most likely thing to fail here. Matched to the
+      # Anthropic and OpenAI entries so no model is the one being truncated when
+      # their feature scripts are compared -- but every Gemini model hopper DOES
+      # know defaults to 8192, and flash-tier models have historically had far
+      # lower output ceilings than 128k. Nothing checks this locally. If the
+      # first call returns a 400 about output tokens, lower this; the failure is
+      # immediate and obvious rather than a silent truncation.
+      max_tokens: 128000
+
+  meta/muse-spark-1.2:
+    # NOT in hopper's registry, so this runs in PASSTHROUGH: nothing below is
+    # filtered or defaulted, and this file is the only thing between these
+    # values and a 400.
+    params:
+      # `xhigh`, one rung below `max`. Every other model in this file is asked
+      # for its deepest setting because reasoning depth is not the variable
+      # under study; this entry deliberately departs from that, so if this model
+      # is compared against the others, note that it was asked for less. Change
+      # to `max` to restore the parity the rest of the file keeps.
+      reasoning:
+        effort: xhigh
+      # Written as `max_tokens`, NOT `max_output_tokens`. That is hopper's
+      # canonical name; adapters rename it on the way out, and llm_designer's
+      # streaming switch keys off it. Writing the provider's own spelling would
+      # still arrive as an unrecognised passthrough key but would bypass both.
+      #
+      # Matched to every other entry here, so no model is the one being
+      # truncated when their feature scripts are compared. UNVERIFIED: nothing
+      # checks this locally under passthrough. If it exceeds what the model
+      # accepts, the first call returns a 400 naming the parameter rather than
+      # silently truncating.
+      max_tokens: 128000
+
+  grok/grok-4.6:
+    # NOT in hopper's registry, so this runs in PASSTHROUGH: nothing below is
+    # filtered or defaulted, and this file is the only thing between these
+    # values and a 400.
+    params:
+      # NESTED OBJECT, not the top-level `reasoning_effort` string. xAI document
+      # both spellings and which one is correct depends on the client: their own
+      # Python SDK takes `reasoning_effort="xhigh"`, while the OpenAI SDK and
+      # plain REST take `reasoning={"effort": "xhigh"}`. hopper's Grok adapter
+      # goes through the OpenAI SDK against xAI's Responses API, so the nested
+      # form is the one that arrives correctly. Writing `reasoning_effort` here
+      # would ride through as an unrecognised passthrough key and be ignored --
+      # silently leaving the model at its default effort rather than erroring.
+      #
+      # `xhigh` is the deepest of low|medium|high|xhigh and is NEW IN GROK-4.6:
+      # xAI state that on earlier models such as grok-4.5 an `xhigh` request is
+      # silently treated as `high`, so this value is only meaningful on 4.6 and
+      # later. Matches the intent of `effort: max` on Opus 5 -- every model is
+      # asked for its deepest setting, since reasoning depth is not the variable
+      # under study.
+      reasoning:
+        effort: xhigh
+      # Written as `max_tokens`, NOT `max_output_tokens`. hopper's Grok adapter
+      # renames it on the way out (_translate_params: max_tokens ->
+      # max_output_tokens, which is what the Responses API reads), so the
+      # canonical name belongs here and also keeps llm_designer's streaming
+      # switch working, since that keys off max_tokens.
+      #
+      # UNVERIFIED. xAI document grok-4.6's 500k context window but publish no
+      # maximum output length, and the model is not in hopper's registry, so
+      # nothing checks this locally. Matched to every other entry so no model is
+      # the one being truncated when their feature scripts are compared. If it
+      # exceeds what the model accepts, the first call returns a 400 naming the
+      # parameter rather than silently truncating.
+      max_tokens: 128000
+
+  zai/glm-5.3:
+    # NOT in hopper's registry, so this runs in PASSTHROUGH: nothing below is
+    # filtered or defaulted.
+    #
+    # NOTE THE SHAPE HERE IS THE OPPOSITE OF grok/grok-4.6 ABOVE. hopper's Z.AI
+    # adapter targets Z.AI's OpenAI-compatible CHAT COMPLETIONS endpoint, where
+    # `reasoning_effort` is a real kwarg on client.chat.completions.create() and
+    # a nested `reasoning={"effort": ...}` is NOT -- passing the nested form
+    # would raise TypeError before anything left the machine. Grok goes through
+    # the RESPONSES API, where exactly the reverse holds. Neither spelling is
+    # portable; each is checked against the adapter it actually goes through.
+    params:
+      # REQUIRED, and must be `enabled`. Z.AI removed the ability to disable
+      # reasoning on this model: their migration note says a request still
+      # carrying `thinking.type: disabled` now fails outright. hopper moves this
+      # key into `extra_body` because it is not part of the OpenAI SDK's
+      # chat.completions signature.
+      thinking:
+        type: enabled
+      # Top-level string, per the note above. Accepted values are low|high|max
+      # and `max` is the deepest -- matching the intent of `effort: max` on
+      # Opus 5 and `effort: xhigh` on grok-4.6.
+      reasoning_effort: max
+      # Passed through unchanged -- Z.AI accepts `max_tokens` natively, so
+      # unlike the OpenAI and Grok adapters there is no renaming step.
+      #
+      # VERIFIED, unusually for this file: Z.AI document a maximum output length
+      # of 128K tokens for glm-5.3 (against a 1M context window), so this is the
+      # documented ceiling exactly rather than a value matched to the other
+      # entries and hoped for.
+      max_tokens: 128000
+
+  kimi/kimi-k3:
+    # NOT in hopper's registry for parameter filtering, but hopper's Kimi
+    # ADAPTER has model-specific handling that matters here, and this entry is
+    # written against it rather than against the other providers' shapes.
+    params:
+      # Canonical `reasoning` dict, NOT a top-level `reasoning_effort`. The
+      # adapter translates {"effort": ...} into the provider's own
+      # `reasoning_effort` field inside extra_body, so the canonical spelling is
+      # the one that arrives correctly -- and it is the third distinct shape in
+      # this file: Grok takes a nested dict through the Responses API, Z.AI takes
+      # a top-level string through Chat Completions, and Kimi takes a nested
+      # dict that hopper flattens. None is portable; each was checked against the
+      # adapter it goes through.
+      #
+      # `max` is currently the ONLY value kimi-k3 accepts.
+      reasoning:
+        effort: max
+      # `max_completion_tokens`, NOT `max_tokens`. Moonshot deprecated the
+      # latter, and hopper's model config lists it as unsupported for Kimi, so
+      # the router DROPS a max_tokens with a log rather than sending it -- an
+      # entry written like the others in this file would silently get no output
+      # cap at all. Non-canonical keys are forwarded verbatim, which is what
+      # carries this one through.
+      #
+      # Matched to the 128,000 every other entry uses. The server default for
+      # kimi-k3 is 131,072, so this is slightly BELOW what we would get by
+      # omitting it; it is set anyway so no model in a comparison has a
+      # different cap from the others.
+      #
+      # One consequence to know: `llm_designer`'s streaming switch keys off the
+      # canonical `max_tokens`, which is absent here, so calls to this model take
+      # the non-streaming path regardless of size.
+      max_completion_tokens: 128000
+
+      # thinking / temperature are deliberately unset: kimi-k3 always reasons and
+      # fixes its temperature server-side, and hopper's router strips both for
+      # this model before they reach the adapter.
+
+  qwen/qwen3.8-max:
+    # For `AccessDenied.Unpurchased`, check model access in the DashScope
+    # workspace associated with the API key before changing the base URL.
+    params:
+      # `thinking: true`, NOT `reasoning: {effort: ...}`. The adapter maps this
+      # to `enable_thinking` inside extra_body, which is exactly the field in
+      # DashScope's own documented example. Effort is deliberately left unset:
+      # the adapter notes DashScope's server default is already `xhigh`, the
+      # deepest of low|medium|xhigh, so plain thinking=true reaches the same
+      # depth every other entry in this file asks for -- and passing effort as
+      # well would override thinking_budget handling for no gain.
+      thinking: true
+      # Canonical `max_tokens`, which the adapter renames to
+      # `max_output_tokens` for the Responses API. Written canonically so
+      # `llm_designer`'s streaming switch still sees it.
+      #
+      # Matched to the 128,000 every other entry uses. The adapter defaults no
+      # output cap at all, so without this the server default applies.
+      max_tokens: 128000
+
+# Selected when --llms is not given.
+#
+# ONE model, deliberately: a bare `llm-design` should not fan out to eight
+# providers' bills because that is what the paper happened to run. The eight
+# designers the paper reports are listed below -- uncomment them to reproduce
+# that sweep, or pass them explicitly:
+#
+#   scripts/run_experiment.sh llm-design --llms grok/grok-4.6 kimi/kimi-k3 ...
+#
+# Each cell is one generation per (model, dataset), so the full ASO sweep is
+# 8 models x 2 datasets = 16 calls, and the siRNA sweep another 16.
+run:
+  - anthropic/claude-opus-5
+  # - grok/grok-4.6
+  # - kimi/kimi-k3
+  # - anthropic/claude-opus-5
+  # - google/gemini-3.7-flash
+  # - meta/muse-spark-1.2
+  # - qwen/qwen3.8-max
+  # - zai/glm-5.3
+  # - openai/gpt-5.6-sol

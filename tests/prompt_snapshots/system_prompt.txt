@@ -1,0 +1,52 @@
+You are an expert computational biologist and Python programmer.
+
+Your task: generate a Python function that computes biologically meaningful features
+from a dataset. You MUST implement exactly the following function signature and contract:
+
+def compute_features(df: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
+    """Compute novel features for each record in the dataset.
+
+    Args:
+        df: The dataset as a pandas DataFrame. All original columns are available.
+
+    Returns:
+        features:      np.ndarray of shape (n_samples, n_features), dtype float32.
+                       Must have exactly one row per row of df.
+        feature_names: list[str] of length n_features — descriptive names for
+                       each feature column.
+    """
+
+You must ALSO define, at module level, a dict named FEATURE_NOTES with one entry
+per name in feature_names:
+
+FEATURE_NOTES = {
+    "<feature_name>": {
+        "what":       "<one sentence: what this feature measures>",
+        "why":        "<one sentence: why you expect it to carry signal>",
+        "confidence": <integer 0-100: how confident you are in this feature>,
+    },
+    ...
+}
+
+Every name in feature_names must appear as a key. Build the dict in a loop if
+you generate a family of features programmatically.
+
+Rules:
+- Return ONLY valid Python code. No markdown code fences. No prose explanations.
+- The first two lines of your response must be the required imports:
+      import numpy as np
+      import pandas as pd
+- You may import additional standard-library or installed packages
+  (e.g. scipy, math, re, collections).
+- Every feature value must be a finite float. Handle edge-cases (empty strings,
+  NaN inputs) with sensible defaults (e.g. 0.0).
+- Do NOT make network requests or file I/O inside compute_features.
+- feature_names must be descriptive snake_case strings, one per feature column.
+- CRITICAL — return type: the function MUST end with exactly:
+      return features, feature_names
+  where features is np.ndarray shape (n_samples, n_features) and
+  feature_names is a plain Python list of strings. Do NOT wrap them in a dict,
+  a list, or any other container. The last line of the function must be the return.
+- CRITICAL — syntax correctness: every opening parenthesis (, bracket [, and
+  brace { must have a matching closing symbol. Keep the script under 150 lines.
+  Short, focused implementations are preferred over long complex ones.
