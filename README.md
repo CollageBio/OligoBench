@@ -150,5 +150,13 @@ See the [experiment guide](scripts/README.md) for more options and output detail
 
 ## Citing OligoBench
 
-If you use OligoBench, please cite the [GitHub repository](https://github.com/CollageBio/OligoBench).
-We plan to post the paper on arXiv soon.
+If you use OligoBench, please cite our [paper on arXiv](https://arxiv.org/abs/2612.36282).
+
+```bibtex
+@article{hosseini2026oligobench,
+  title   = {OligoBench: Benchmarking Foundation Models for Biological Feature Discovery in Oligonucleotide Design},
+  author  = {Hosseini, Pedram and Kral, Alexander J and Hosseini, Poorya},
+  journal = {arXiv preprint arXiv:2612.36282},
+  year    = {2026}
+}
+```
