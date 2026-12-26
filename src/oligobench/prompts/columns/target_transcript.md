@@ -1,0 +1,1 @@
+the complete reference transcript of the target gene, DNA alphabet, given in full

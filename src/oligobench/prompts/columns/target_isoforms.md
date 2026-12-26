@@ -1,0 +1,1 @@
+the target gene's reference transcripts in FASTA format: one '>' line per record carrying its RefSeq accession and definition, followed by that record's sequence on a single unwrapped line, DNA alphabet

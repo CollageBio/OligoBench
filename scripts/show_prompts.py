@@ -66,23 +66,13 @@ def main() -> int:
                     dest="feature_notes",
                     help="Omit the feature-notes addendum.")
     ap.add_argument("--composed", action="store_true",
-                    help="Print the assembled user message as one block, "
-                         "rather than block by block.")
+                    help="Combine the task and addenda. Supply --dataset to "
+                         "include the full user message.")
     a = ap.parse_args()
 
     task = P.MODALITY_PROMPTS[a.modality]
 
-    if a.composed:
-        _box(f"User message, composed ({a.modality})",
-             P.compose_prompt(task, feature_notes=a.feature_notes,
-                              vienna=a.vienna))
-        _box("System prompt",
-             L._SYSTEM_PROMPT.format(contract=L._contract(a.feature_notes)))
-    else:
-        for title, body in static_blocks(a.modality, a.feature_notes,
-                                         a.vienna).items():
-            _box(title, body)
-
+    description = None
     if a.dataset:
         from oligobench import config as C
         from oligobench import llm_design, rows
@@ -99,10 +89,22 @@ def main() -> int:
                 f"{sorted(frames)}")
         df = frames[a.dataset]
         X_df = llm_design.llm_frame(df, mode, ctx)
-        _box(f"Dataset description ({a.dataset}, as sent)",
-             llm_design.dataset_description(
-                 X_df, a.dataset, mode, ctx, llm_design.site_slots(df),
-                 a.modality))
+        description = llm_design.dataset_description(
+            X_df, a.dataset, mode, ctx, llm_design.site_slots(df), a.modality)
+
+    if a.composed:
+        text = P.compose_prompt(task, feature_notes=a.feature_notes, vienna=a.vienna)
+        messages = L.build_messages(text, description or "", a.feature_notes)
+        _box("System prompt", messages.system)
+        if description is None:
+            _box(f"Task and addenda ({a.modality})", text)
+        else:
+            _box(f"User message ({a.dataset})", messages.user)
+    else:
+        for title, body in static_blocks(a.modality, a.feature_notes, a.vienna).items():
+            _box(title, body)
+        if description is not None:
+            _box(f"Dataset description ({a.dataset}, as sent)", description)
     return 0
 
 

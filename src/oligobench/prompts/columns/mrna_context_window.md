@@ -1,0 +1,1 @@
+{width} nt of transcript with the binding site centred, {ctx} nt either side, DNA alphabet

@@ -1,0 +1,1 @@
+reverse complement of binding_site_seq, i.e. what a perfectly complementary ASO would be

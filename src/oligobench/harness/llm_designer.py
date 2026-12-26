@@ -26,6 +26,8 @@ import asyncio
 import os
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import hopper
@@ -34,102 +36,42 @@ from hopper.types import (
     ResponseEnvelope,
 )
 
+from .prompt_files import DEFAULT_FILES
+
 # ---------------------------------------------------------------------------
 # Interface contract embedded in every LLM prompt
 # ---------------------------------------------------------------------------
 
-_CONTRACT = """\
-def compute_features(df: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
-    \"\"\"Compute novel features for each record in the dataset.
-
-    Args:
-        df: The dataset as a pandas DataFrame. All original columns are available.
-
-    Returns:
-        features:      np.ndarray of shape (n_samples, n_features), dtype float32.
-                       Must have exactly one row per row of df.
-        feature_names: list[str] of length n_features — descriptive names for
-                       each feature column.
-    \"\"\""""
-
-#: Appended to the contract only when feature notes are switched on.
-_CONTRACT_NOTES = """
-
-You must ALSO define, at module level, a dict named FEATURE_NOTES with one entry
-per name in feature_names:
-
-FEATURE_NOTES = {
-    "<feature_name>": {
-        "what":       "<one sentence: what this feature measures>",
-        "why":        "<one sentence: why you expect it to carry signal>",
-        "confidence": <integer 0-100: how confident you are in this feature>,
-    },
-    ...
-}
-
-Every name in feature_names must appear as a key. Build the dict in a loop if
-you generate a family of features programmatically."""
+_CONTRACT = DEFAULT_FILES["messages/contract"]
+_CONTRACT_NOTES = DEFAULT_FILES["messages/contract_notes"]
+_SYSTEM_PROMPT = DEFAULT_FILES["messages/system"]
+_RETRY_TEMPLATE = DEFAULT_FILES["messages/retry"]
+_USER_TEMPLATE = DEFAULT_FILES["messages/user"]
+MAX_ATTEMPTS = 3
 
 
-def _contract(feature_notes: bool = True) -> str:
-    return _CONTRACT + (_CONTRACT_NOTES if feature_notes else "")
+def _contract(feature_notes: bool = True, files=DEFAULT_FILES) -> str:
+    return files["messages/contract"] + (
+        files["messages/contract_notes"] if feature_notes else "")
 
-_SYSTEM_PROMPT = """\
-You are an expert computational biologist and Python programmer.
 
-Your task: generate a Python function that computes biologically meaningful features
-from a dataset. You MUST implement exactly the following function signature and contract:
+@dataclass(frozen=True)
+class PromptMessages:
+    system: str
+    user: str
+    retry_template: str
 
-{contract}
 
-Rules:
-- Return ONLY valid Python code. No markdown code fences. No prose explanations.
-- The first two lines of your response must be the required imports:
-      import numpy as np
-      import pandas as pd
-- You may import additional standard-library or installed packages
-  (e.g. scipy, math, re, collections).
-- Every feature value must be a finite float. Handle edge-cases (empty strings,
-  NaN inputs) with sensible defaults (e.g. 0.0).
-- Do NOT make network requests or file I/O inside compute_features.
-- feature_names must be descriptive snake_case strings, one per feature column.
-- CRITICAL — return type: the function MUST end with exactly:
-      return features, feature_names
-  where features is np.ndarray shape (n_samples, n_features) and
-  feature_names is a plain Python list of strings. Do NOT wrap them in a dict,
-  a list, or any other container. The last line of the function must be the return.
-- CRITICAL — syntax correctness: every opening parenthesis (, bracket [, and
-  brace {{ must have a matching closing symbol. Keep the script under 150 lines.
-  Short, focused implementations are preferred over long complex ones.\
-"""
-
-_RETRY_TEMPLATE = """\
-The code you returned has an error:
-
-{error}
-
-Offending code (last 20 lines):
-{tail}
-
-Fix the error and return the complete corrected Python code.
-Common mistakes to check:
-- Variable names: make sure the variable you return is named exactly what you defined.
-  E.g. if you built 'feats = np.hstack(...)', return 'feats', not 'features'.
-- Empty mrna_context_window rows: always return 0.0 for those rows, never skip them.
-- Every row must produce the same number of features.
-Rules still apply: no markdown fences, no explanations — just valid Python.\
-"""
-
-_USER_TEMPLATE = """\
-Dataset description:
-{dataset_description}
-
-Your task:
-{user_prompt}
-
-Remember: return ONLY valid Python code implementing compute_features(df).
-No markdown fences, no explanations — just the code.\
-"""
+def build_messages(prompt: str, dataset_description: str, feature_notes: bool,
+                   files=DEFAULT_FILES) -> PromptMessages:
+    """Render once for both the saved payload and the model call."""
+    return PromptMessages(
+        system=files["messages/system"].format(
+            contract=_contract(feature_notes, files)),
+        user=files["messages/user"].format(
+            dataset_description=dataset_description, user_prompt=prompt),
+        retry_template=files["messages/retry"],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -144,11 +86,14 @@ def design_feature_script(
     api_key: str | None = None,
     params: dict | None = None,
     feature_notes: bool = True,
-    max_retries: int = 3,
+    max_retries: int = MAX_ATTEMPTS,
     sample_df: "pd.DataFrame | None" = None,  # noqa: F821
     envelopes_out: "list | None" = None,
     literature: bool = False,
     vienna: bool = False,
+    *,
+    messages: PromptMessages | None = None,
+    record_attempt: Callable[..., None] | None = None,
 ) -> str:
     """Ask an LLM to design and return a ``compute_features(df)`` Python script.
 
@@ -168,6 +113,8 @@ def design_feature_script(
             ``provider_options`` is passed through untouched; anything else is
             forwarded as a provider-specific parameter. Omit it to send none,
             which is what current Claude models require.
+        messages: Already rendered messages from the experiment's prompt snapshot.
+        record_attempt: Callback for logging each request and its outcome.
         max_retries: Maximum total attempts (initial call + retries). Default 3.
         sample_df: A few real rows from the dataset the script will be run on.
             **Strongly recommended.** The generated code is dry-run against
@@ -195,7 +142,8 @@ def design_feature_script(
     """
     resolved_model = model or _DEFAULT_MODELS.get(provider, "")
 
-    system = _SYSTEM_PROMPT.format(contract=_contract(feature_notes))
+    messages = messages or build_messages(prompt, dataset_description, feature_notes)
+    user = messages.user
 
     envelopes: list[ResponseEnvelope] = (
         envelopes_out if envelopes_out is not None else [])
@@ -207,33 +155,37 @@ def design_feature_script(
         from . import paperclip_mcp as pc
         mcp_servers = [pc.server()]
 
-    def _call(user_msg: str) -> str:
-        text, env = _hopper_call(system, user_msg, resolved_model, provider,
-                                 api_key, params, mcp_servers=mcp_servers)
-        envelopes.append(env)
-        return text
-
-    user = _USER_TEMPLATE.format(
-        dataset_description=dataset_description,
-        user_prompt=prompt,
-    )
-
     last_error: Exception | None = None
     for attempt in range(max_retries):
-        raw = _call(user)
+        if record_attempt:
+            record_attempt(attempt, status="started", system=messages.system, user=user)
         try:
-            return _extract_and_validate(raw, sample_df=sample_df,
-                                         extra_allowed_imports=(
-                                             {"RNA"} if vienna else None),
-                                         feature_notes=feature_notes)
+            raw, env = _hopper_call(messages.system, user, resolved_model, provider,
+                                    api_key, params, mcp_servers=mcp_servers)
+        except Exception as exc:
+            if record_attempt:
+                record_attempt(attempt, status="call_failed",
+                               error_type=type(exc).__name__)
+            raise
+        envelopes.append(env)
+        if record_attempt:
+            record_attempt(attempt, status="received", envelope=env, response_text=raw)
+        try:
+            validated = _extract_and_validate(
+                raw, sample_df=sample_df,
+                extra_allowed_imports={"RNA"} if vienna else None,
+                feature_notes=feature_notes)
         except ValueError as exc:
             last_error = exc
+            if record_attempt:
+                record_attempt(attempt, status="invalid", validation_error=str(exc))
             if attempt < max_retries - 1:
-                # Feed the error back so the LLM can self-correct
-                code = raw.strip()
-                tail = "\n".join(code.splitlines()[-20:])
-                user = _RETRY_TEMPLATE.format(error=str(exc), tail=tail)
-            # else: fall through to raise
+                tail = "\n".join(raw.strip().splitlines()[-20:])
+                user = messages.retry_template.format(error=str(exc), tail=tail)
+        else:
+            if record_attempt:
+                record_attempt(attempt, status="accepted")
+            return validated
 
     raise ValueError(
         f"LLM ({provider}) failed to produce valid code after {max_retries} attempts. "

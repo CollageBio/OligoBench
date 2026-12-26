@@ -54,7 +54,9 @@ def test_baseline_files_and_legacy_reporting(output, monkeypatch):
                                       "--models", "RandomForestModel"])
     assert cli.main() == 0
     run, = output.iterdir()
-    assert {p.name for p in run.iterdir()} == {"console.log", "run.json", "results.csv"}
+    assert {p.name for p in run.iterdir()} == {
+        "console.log", "run.json", "results.csv", "replay.zip"
+    }
     cfg = json.loads((run / "run.json").read_text())["config"]
     assert cfg["base_arms"] == ["aso-only"]
     assert cfg["datasets"] == config.DATASETS

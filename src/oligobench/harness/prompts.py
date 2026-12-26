@@ -41,49 +41,13 @@ Usage
     script = design_feature_script(FEATURE_DESIGN_PROMPT, provider="anthropic")
 """
 
+from .prompt_files import DEFAULT_FILES
+
 # ---------------------------------------------------------------------------
-# The one prompt. Problem, inputs, output contract — nothing else.
+# Task text and addenda.
 # ---------------------------------------------------------------------------
 
-FEATURE_DESIGN_PROMPT = """\
-Antisense oligonucleotides (ASOs) are short synthetic nucleic acid strands that
-bind a target messenger RNA by sequence complementarity and cause it to be
-degraded, reducing the amount of protein the cell makes from that gene. How
-well a given ASO does this varies widely between designs, and predicting it
-from the molecule and its target is an open problem.
-
-You are given a dataset of ASOs, each with a measured knockdown value. For each
-one you have the oligonucleotide itself — its bases and its full chemical
-composition — together with the gene it targets and that gene's transcript
-sequence. The dataset description that follows lists every available column,
-what it holds, and a real example. Use those column names exactly; assume no
-column it does not list, and work with the transcript information in the form
-it is actually given.
-
-Your task is to decide what to measure about these molecules and their targets,
-and to implement it.
-
-Write a function:
-
-    compute_features(df) -> (features, feature_names)
-
-where `features` is a numpy array of shape (n_rows, n_features) and
-`feature_names` is a list of that many strings. Row i of the output must
-correspond to row i of the input. The output is used directly as the input
-matrix of a supervised regression model that predicts the measured value, so it
-must be numeric and complete.
-
-Requirements:
-  - The dataframe contains input columns only. The measured value is not in it.
-  - Every entry must be a finite float. Replace NaN and infinity with 0.0.
-  - Never drop, add or reorder rows.
-  - feature_names must be snake_case and the same length as the number of
-    feature columns.
-  - The function must run over the whole dataset in reasonable time. The
-    dataset description gives its size.
-  - Keep compute_features under 150 lines and close every bracket.
-  - End the function with: return features, feature_names
-"""
+FEATURE_DESIGN_PROMPT = DEFAULT_FILES["tasks/feature_design"]
 
 # ---------------------------------------------------------------------------
 # The DISCOVERY prompt.
@@ -142,65 +106,10 @@ Requirements:
 # ways that have nothing to do with the biology being tested.
 # ---------------------------------------------------------------------------
 
-FEATURE_DESIGN_DISCOVERY_PROMPT = """\
-Antisense oligonucleotides (ASOs) are short synthetic nucleic acid strands that
-bind a target messenger RNA by sequence complementarity and cause it to be
-degraded, reducing the amount of protein the cell makes from that gene. How
-well a given ASO does this varies widely between designs, and predicting it
-from the molecule and its target is an open problem.
-
-You are given a dataset of ASOs, each with a measured knockdown value. For each
-one you have the oligonucleotide itself and the complete reference transcript of
-the gene it targets -- the whole sequence, exactly as it appears in the
-reference, with nothing extracted, marked out or precomputed for you. The
-dataset description that follows lists every available column, what it holds,
-and a real example. Use those column names exactly, and assume no column it does
-not list.
-
-Your task is to decide what to measure about these molecules and their targets,
-and to implement it. What is worth computing, from which parts of what you are
-given, is yours to work out and is the substance of the task.
-
-What the features are for
--------------------------
-The numbers you return are not the prediction. They are the input matrix of a
-supervised machine learning model, which we then train to predict the measured
-knockdown value from them:
-
-  - Each row of your output becomes one training example, paired with that
-    row's measured value. That value is held by us and is never in the
-    dataframe you receive, so you cannot read it, fit to it, or check yourself
-    against it while designing.
-  - The model is trained and scored by cross-validation: it is fitted on part
-    of the rows and its predictions are compared against the measured values of
-    rows it was not fitted on. A feature only helps if it carries signal that
-    generalises to those held-out rows.
-  - Your feature matrix is the entire representation the model has of each
-    (oligonucleotide, target) pair. Anything you do not measure, it cannot use.
-
-Design the features for that use. A quantity that plausibly relates to how well
-an ASO works, and that varies across these rows, is worth more than one that is
-merely easy to compute.
-
-Write a function:
-
-    compute_features(df) -> (features, feature_names)
-
-where `features` is a numpy array of shape (n_rows, n_features) and
-`feature_names` is a list of that many strings. Row i of the output must
-correspond to row i of the input, because that is how each row is paired with
-its measured value. The output is used directly as the model's input matrix, so
-it must be numeric and complete.
-
-Requirements:
-  - The dataframe contains input columns only. The measured value is not in it.
-  - Every entry must be a finite float. Replace NaN and infinity with 0.0.
-  - Never drop, add or reorder rows.
-  - feature_names must be snake_case and the same length as the number of
-    feature columns.
-  - Keep compute_features under 150 lines and close every bracket.
-  - End the function with: return features, feature_names
-"""
+_SHARED_DISCOVERY_TAIL = DEFAULT_FILES["tasks/discovery_shared"]
+FEATURE_DESIGN_DISCOVERY_PROMPT = (
+    DEFAULT_FILES["tasks/discovery_aso"] + _SHARED_DISCOVERY_TAIL
+)
 
 
 # ---------------------------------------------------------------------------
@@ -213,27 +122,7 @@ Requirements:
 # it. Turn it off when you want the features and nothing else.
 # ---------------------------------------------------------------------------
 
-FEATURE_NOTES_PROMPT = """\
-
-Alongside it, define a module-level dict `FEATURE_NOTES` with one entry per
-feature name:
-
-    FEATURE_NOTES = {
-        "<feature_name>": {
-            "what":       "<one sentence: what this feature measures>",
-            "why":        "<one sentence: why you chose it, i.e. why you expect
-                            it to carry signal>",
-            "confidence": <integer 0-100: how confident you are in this feature>,
-        },
-        ...
-    }
-
-It must have exactly one entry per name in feature_names — no missing keys, no
-keys that are not feature names. Build it in a loop if you generate a family of
-features programmatically. Keep "what" and "why" to one sentence each, and vary
-"confidence" to reflect real differences between your features rather than
-assigning them all the same number.
-"""
+FEATURE_NOTES_PROMPT = DEFAULT_FILES["addenda/feature_notes"]
 
 
 # ---------------------------------------------------------------------------
@@ -251,36 +140,7 @@ assigning them all the same number.
 # What the model learns must come from the corpus, not from us.
 # ---------------------------------------------------------------------------
 
-LITERATURE_PROMPT = """\
-
-You have a tool called `paperclip`: a searchable virtual filesystem over roughly
-11 million full-text papers (PubMed Central, bioRxiv, medRxiv, arXiv), plus
-regulatory documents and clinical trials. Use it. The published literature on
-this problem is large, and you are not expected to decide what to measure from
-first principles alone.
-
-The tool takes one shell-style command string. It is worth running `skill`
-first: it returns the full command reference, and the syntax has required flags
-you will otherwise guess wrong.
-
-The shape that works is search, then read:
-
-    search -s pmc "<query>" -n 10        # also: biorxiv, medrxiv, arxiv, trials
-    cat /papers/<id>/meta.json           # title, authors, DOI, abstract
-    grep -n -i "<pattern>" /papers/<id>/content.lines
-    head -n 40 /papers/<id>/content.lines
-    ls /papers/<id>/sections/            # Introduction, Methods, Results, ...
-
-Ground what you build in what you actually read. A feature you can trace to a
-reported finding is worth more here than one you assumed, and reading a result
-in context is worth more than reading its abstract.
-
-Two limits to respect. Only the columns in the dataset description are
-available to your code -- the literature may describe a quantity the dataset
-cannot express, and `compute_features` must still run on the dataframe as given.
-And your generated script may not call this tool or any network: consult the
-literature now, while deciding, and hardcode what you conclude into the script.
-"""
+LITERATURE_PROMPT = DEFAULT_FILES["addenda/literature"]
 
 
 # ---------------------------------------------------------------------------
@@ -290,12 +150,7 @@ literature now, while deciding, and hardcode what you conclude into the script.
 # so it has to live in the addendum or the two arms are not comparable.
 # ---------------------------------------------------------------------------
 
-STDLIB_ONLY_PROMPT = """\
-
-Requirements on your environment:
-  - numpy, pandas and the Python standard library only. No other third-party
-    packages, no network access, no file I/O.
-"""
+STDLIB_ONLY_PROMPT = DEFAULT_FILES["addenda/stdlib"]
 
 # ---------------------------------------------------------------------------
 # The ViennaRNA arm.
@@ -314,46 +169,7 @@ Requirements on your environment:
 # asking it to produce.
 # ---------------------------------------------------------------------------
 
-VIENNA_HEADER = """\
-
-Requirements on your environment:
-  - numpy, pandas, the Python standard library, and the ViennaRNA Python
-    bindings (`import RNA`). No other third-party packages, no network access,
-    no file I/O.
-
-The ViennaRNA package is a library of RNA secondary-structure programs, and this
-run makes it available to you. What follows is the whole of what is installed
-here and what each part returns.
-
-Deciding which of these programs to call, what to compute from what they return,
-and how much of it to keep is part of the task set out above. Using none of them
-is a permissible answer if that is your judgement.
-
-This is a description of the tool and nothing more. Nothing below is ranked, no
-part of it is suggested to you, and the order things appear in carries no
-meaning.
-"""
-
-VIENNA_FOOTER = """\
-
-Naming: prefix every feature name so its origin can be recovered afterwards.
-
-    <program>__<name>   a quantity one ViennaRNA program returns, prefixed with
-                        that program lowercased -- rnafold__mfe,
-                        rnaplfold__p_unpaired_site, rnaduplex__energy
-    derived__<name>     computed FROM one or more ViennaRNA outputs, so no
-                        single program owns it
-    seq__<name>         computed from the dataframe columns alone, with no
-                        ViennaRNA call anywhere in it
-
-The distinction between `derived__` and `seq__` is the one that matters: it is
-how we tell a feature that used ViennaRNA from one that did not. This is
-bookkeeping only. It places no constraint on what you build, and no prefix is
-preferred over any other.
-"""
-
-
-def vienna_prompt() -> str:
+def vienna_prompt(files=DEFAULT_FILES) -> str:
     """The ViennaRNA addendum, generated from the program table.
 
     Generated rather than written out, so it cannot describe a menu the harness
@@ -367,7 +183,6 @@ def vienna_prompt() -> str:
         feature_sources,
     )
 
-
     def rows(*statuses: str) -> list[str]:
         """One aligned line per program. Width comes from the names in THIS
         block, capped, so a long label cannot pad the whole block -- and a name
@@ -377,39 +192,21 @@ def vienna_prompt() -> str:
         return [f"  {p.ljust(w) if len(p) < w else p + ' '}"
                 f"{c}" for p, c in sel]
 
-    L = [VIENNA_HEADER, "\nPrograms you can call:\n"]
-    L += rows("used", "available")
-
-    L.append("\nAlso in the package, but not callable here.\n"
-             "\nNo Python binding, and no command-line binaries are installed:\n")
-    L += rows("no-binding")
-    L.append("\nNeeds an input this dataset does not have, or produces no "
-             "measurement:\n")
-    L += rows("not-applicable")
-
-    # `feature_sources` is OUR extraction from those programs. It is offered as
-    # a set of worked calls so the model does not have to guess the binding
-    # API -- explicitly NOT as a shortlist, which the closing sentence says.
-    L.append("\nCalls that are known to work, as a reference for the binding "
-             "API. This\nis not a shortlist and not a ranking -- it is every "
-             "quantity we happen to\nhave written a call for, in no "
-             "significant order. `win`, `site` and `aso`\nbelow are just "
-             "variable names for some RNA-alphabet string you supply; they\n"
-             "are not columns, and nothing here says which stretch of "
-             "sequence to pass:\n")
+    examples = []
     seen: set[str] = set()
     for name, prog, call in feature_sources(1):
         key = (prog.rstrip("*"), call)
         if key in seen:
             continue
         seen.add(key)
-        L.append(f"  {prog.rstrip('*'):<11s} {name:<24s} {call}")
+        examples.append(f"  {prog.rstrip('*'):<11s} {name:<24s} {call}")
 
-    L.append("\nYou are not limited to these calls. Any quantity any listed "
-             "program returns\nis available to you, whether or not it appears "
-             "above.")
-    L.append(VIENNA_FOOTER)
-    return "\n".join(L)
+    return files["addenda/vienna"].format(
+        available="\n".join(rows("used", "available")),
+        unbound="\n".join(rows("no-binding")),
+        inapplicable="\n".join(rows("not-applicable")),
+        examples="\n".join(examples),
+    )
 
 
 def feature_design_prompt(feature_notes: bool = True,
@@ -482,39 +279,7 @@ def feature_design_prompt(feature_notes: bool = True,
 #    would introduce a difference that is not about the molecule.
 # ---------------------------------------------------------------------------
 
-#: Everything the ASO and siRNA discovery prompts say in common: what the
-#: features are for, and the output contract.
-#:
-#: SLICED from `FEATURE_DESIGN_DISCOVERY_PROMPT` rather than copied, so the two
-#: task texts cannot drift in anything except their opening description of the
-#: molecule. If this marker ever stops appearing in that prompt the slice raises
-#: at import rather than silently composing a truncated prompt.
-_TAIL_MARKER = "What the features are for"
-if _TAIL_MARKER not in FEATURE_DESIGN_DISCOVERY_PROMPT:
-    raise RuntimeError(
-        f"{_TAIL_MARKER!r} not found in FEATURE_DESIGN_DISCOVERY_PROMPT; the "
-        f"siRNA prompt composes its shared sections from that marker onward")
-_SHARED_DISCOVERY_TAIL = FEATURE_DESIGN_DISCOVERY_PROMPT[
-    FEATURE_DESIGN_DISCOVERY_PROMPT.index(_TAIL_MARKER):]
-
-
-FEATURE_DESIGN_DISCOVERY_SIRNA_PROMPT = """\
-Small interfering RNAs (siRNAs) are short double-stranded RNA duplexes that
-reduce the amount of protein a cell makes from a particular gene. How well a
-given siRNA does this varies widely between designs, and predicting it from the
-molecule and its target is an open problem.
-
-You are given a dataset of siRNAs, each with a measured knockdown value. For
-each one you have the duplex itself and the complete reference transcript of the
-gene it targets -- the whole sequence, exactly as it appears in the reference,
-with nothing extracted, marked out or precomputed for you. The dataset
-description that follows lists every available column, what it holds, and a real
-example. Use those column names exactly, and assume no column it does not list.
-
-Your task is to decide what to measure about these molecules and their targets,
-and to implement it. What is worth computing, from which parts of what you are
-given, is yours to work out and is the substance of the task.
-"""
+FEATURE_DESIGN_DISCOVERY_SIRNA_PROMPT = DEFAULT_FILES["tasks/discovery_sirna"]
 
 
 #: The TASK TEXT each named prompt sends, before any addendum. This is the one
@@ -525,30 +290,23 @@ given, is yours to work out and is the substance of the task.
 #: selected the base text from a `discovery` boolean, which cannot express the
 #: ASO/siRNA distinction, so every siRNA run before 2026-08-27 was sent the ASO
 #: task text under the siRNA prompt's name. Add a prompt by adding it here.
-BASE_TASK_TEXT: dict[str, str] = {
-    "feature_design": FEATURE_DESIGN_PROMPT,
-    # The MCP arm. Same task text as above; it differs only by the literature
-    # addendum, which is a matched pair with it rather than a separate task.
-    "feature_design_literature": FEATURE_DESIGN_PROMPT,
-    # The discovery experiment: whole transcript, no located site. A different
-    # task text, hence its own entry rather than a flag on the one above.
-    "feature_design_discovery": FEATURE_DESIGN_DISCOVERY_PROMPT,
-    # The siRNA discovery experiment. Same shape as the entry above, different
-    # molecule; the shared sections are sliced from the ASO text so the two
-    # cannot drift in anything except their opening description of the molecule.
-    "feature_design_discovery_sirna": (FEATURE_DESIGN_DISCOVERY_SIRNA_PROMPT
-                                       + _SHARED_DISCOVERY_TAIL),
-}
+def task_texts(files):
+    shared = files["tasks/discovery_shared"]
+    return {
+        "feature_design": files["tasks/feature_design"],
+        "feature_design_literature": files["tasks/feature_design"],
+        "feature_design_discovery": files["tasks/discovery_aso"] + shared,
+        "feature_design_discovery_sirna": files["tasks/discovery_sirna"] + shared,
+    }
 
-#: Addenda that belong to a prompt by name rather than by run configuration.
-#: Only the literature arm has one; every other addendum is a run flag.
-_NAMED_ADDENDA: dict[str, str] = {"feature_design_literature": LITERATURE_PROMPT}
+
+BASE_TASK_TEXT = task_texts(DEFAULT_FILES)
 
 
 def compose_prompt(name: str,
                    feature_notes: bool = True,
                    literature: bool = False,
-                   vienna: bool = False) -> str:
+                   vienna: bool = False, *, files=DEFAULT_FILES) -> str:
     """The full text sent for prompt `name`, with the run's addenda.
 
     The task text is looked up by NAME, so a prompt cannot silently fall back
@@ -559,17 +317,15 @@ def compose_prompt(name: str,
     difference in score stays attributable to the addendum rather than to the
     wording.
     """
-    try:
-        base = BASE_TASK_TEXT[name]
-    except KeyError:
+    if name not in BASE_TASK_TEXT:
         raise ValueError(
             f"unknown prompt {name!r}; known prompts are "
-            f"{sorted(BASE_TASK_TEXT)}") from None
-    return (base
-            + (vienna_prompt() if vienna else STDLIB_ONLY_PROMPT)
-            + (LITERATURE_PROMPT
-               if literature or name in _NAMED_ADDENDA else "")
-            + (FEATURE_NOTES_PROMPT if feature_notes else ""))
+            f"{sorted(BASE_TASK_TEXT)}")
+    return (task_texts(files)[name]
+            + (vienna_prompt(files) if vienna else files["addenda/stdlib"])
+            + (files["addenda/literature"]
+               if literature or name == "feature_design_literature" else "")
+            + (files["addenda/feature_notes"] if feature_notes else ""))
 
 
 #: Named prompts with their default addenda, for iteration in benchmark
@@ -584,8 +340,7 @@ def compose_prompt(name: str,
 #: <- llm_design <- this module). Call `compose_prompt(name, vienna=True)`, or
 #: `vienna_prompt()` on its own to read the addendum.
 PROMPT_REGISTRY: dict[str, str] = {
-    name: base + STDLIB_ONLY_PROMPT + _NAMED_ADDENDA.get(name, "")
-    for name, base in BASE_TASK_TEXT.items()
+    name: compose_prompt(name, feature_notes=False) for name in BASE_TASK_TEXT
 }
 
 #: Prompts whose task text assumes the whole transcript and no located site.

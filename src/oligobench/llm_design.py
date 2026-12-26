@@ -52,11 +52,13 @@ import pandas as pd
 
 from oligobench.harness.benchmarks import BEST_CONFIGS
 from oligobench.harness.llm_designer import (
-    NOTE_FIELDS, design_feature_script, validate_feature_notes,
+    MAX_ATTEMPTS, NOTE_FIELDS, PromptMessages, build_messages, design_feature_script,
+    validate_feature_notes,
 )
 from oligobench.harness.manager import (
     ExperimentManager, FeatureScriptTimeout,
 )
+from oligobench.harness.prompt_files import DEFAULT_FILES, load_prompt_files
 from oligobench.harness.prompts import (
     DISCOVERY_PROMPTS, MODALITY_PROMPTS, PROMPT_REGISTRY, PROMPT_STATUS,
     compose_prompt,
@@ -64,6 +66,7 @@ from oligobench.harness.prompts import (
 
 from . import config as C
 from . import site_discovery
+from .harness.provenance import PromptLog, save_fit, save_inputs, save_prompt_sources
 from .evaluate import evaluate
 from .features import build_arms, vienna_provenance
 from .llm_registry import LLMSpec, resolve as resolve_llms
@@ -182,63 +185,11 @@ def without_labels(df: pd.DataFrame) -> pd.DataFrame:
 #: otherwise -- and it does NOT say which strand is the guide, which is loaded
 #: into RISC, or that the two differ in role. Working that out from labels that
 #: are sitting in the input is part of what the experiment measures.
-MODALITY_COL_DOC: dict[str, dict[str, str]] = {
-    "sirna": {
-        "x": "the siRNA duplex in HELM notation, e.g. "
-             "RNA1{{r(G)p.r(A)p}}|RNA2{{r(U)p.r(C)p}} -- two strands separated by "
-             "`|`, each a dot-separated run of sugar(base)linkage triplets "
-             "written 5'->3'. `r` is a ribose sugar, `d` a deoxyribose, and a "
-             "bracketed tag such as [fl2r] or [sp] is a modification. A "
-             "trailing $...$ section carries HELM annotations, including a "
-             "StrandType for each strand. The base letters inside the "
-             "parentheses of a strand, read in order, are that strand's "
-             "sequence",
-    },
-}
-
+MODALITY_COL_DOC = {"sirna": {"x": DEFAULT_FILES["columns/sirna_x"]}}
 COL_DOC = {
-    # Describes the NOTATION, not what to do with it. A model that has never
-    # seen HELM must be able to parse it from this line alone -- the delimiters,
-    # the triplet layout, and the fact that the bases are inside it -- because
-    # under `ASO_CHEMISTRY` this is the only molecule column it receives and the
-    # base sequence is not shipped separately. It names no feature and does not
-    # say that any part of the chemistry matters.
-    "x": "the ASO in HELM notation, e.g. RNA1{{[cEt](G)[sp].d(A)[sp]}} -- one "
-         "sugar(base)linkage triplet per residue, 5'->3', dot-separated inside "
-         "RNA1{{...}}. `d` is a DNA sugar and a bracketed tag such as [cEt], "
-         "[moe] or [lna] is a modified one; the bracketed tag after each "
-         "residue is the linkage to the next. The base letters inside the "
-         "parentheses, read in order, are the ASO's sequence",
-    "aso_sequence_5_to_3": "the ASO's bases, 5'->3', DNA alphabet",
-    "binding_site_seq": "the transcript stretch the ASO was located on",
-    "site_revcomp": "reverse complement of binding_site_seq, i.e. what a "
-                    "perfectly complementary ASO would be",
-    # Says WHAT the column holds and nothing about what to do with it. The
-    # earlier wording -- "The ASO binds somewhere in it; the position is not
-    # given" -- named the binding site, told the model there was a position to
-    # be found, and all but instructed it to go and find one. Under the
-    # discovery experiment that sentence IS the finding being tested, so it
-    # cannot appear in the glossary the model is handed. See
-    # prompts.FEATURE_DESIGN_DISCOVERY_PROMPT for the same rule stated at
-    # length.
-    "target_transcript": "the complete reference transcript of the target "
-                         "gene, DNA alphabet, given in full",
-    # Same rule as target_transcript: says what the column holds and stops. It
-    # does NOT say that the isoforms differ in relevance, that one of them is
-    # the right one to use, or that choosing between them is a thing to do --
-    # whether the model works that out is the point of the mode.
-    "target_isoforms": "the target gene's reference transcripts in FASTA "
-                       "format: one '>' line per record carrying its RefSeq "
-                       "accession and definition, followed by that record's "
-                       "sequence on a single unwrapped line, DNA alphabet",
-    # Columns the row set carries but `baseline_columns()` withholds -- gene
-    # identity, assay covariates, SMILES, binding-site metadata, absolute site
-    # position -- are deliberately absent from this glossary. No baseline arm
-    # encodes them, so none can reach the model; documenting them here would
-    # describe a frame that is never built.
-    # width is per-run, so this one is completed in dataset_description()
-    "mrna_context_window": "{width} nt of transcript with the binding site "
-                           "centred, {ctx} nt either side, DNA alphabet",
+    key: DEFAULT_FILES[f"columns/{key}"]
+    for key in ("x", "aso_sequence_5_to_3", "binding_site_seq", "site_revcomp",
+                "target_transcript", "target_isoforms", "mrna_context_window")
 }
 
 
@@ -334,7 +285,8 @@ def llm_frame(df: pd.DataFrame, mode: str, ctx: int) -> pd.DataFrame:
 
 
 def dataset_description(df: pd.DataFrame, name: str, mode: str,
-                        ctx: int, slots: int, modality: str = "aso") -> str:
+                        ctx: int, slots: int, modality: str = "aso",
+                        files=DEFAULT_FILES) -> str:
     """The inputs. Nothing else.
 
     Not one number about the label: no mean, no spread, no range. The model is
@@ -364,10 +316,13 @@ def dataset_description(df: pd.DataFrame, name: str, mode: str,
             f"baseline_columns() only if a baseline arm actually encodes them.")
     def example(c: str) -> str:
         v = str(df[c].iloc[0])
-        return f"{v[:46]}... ({len(v)} chars)" if len(v) > 46 else v
+        if len(v) <= 46:
+            return v
+        return files["dataset/truncated_example"].format(prefix=v[:46], length=len(v))
 
     def doc(c: str) -> str:
-        d = MODALITY_COL_DOC.get(modality, {}).get(c) or COL_DOC.get(c)
+        key = f"{modality}_{c}" if c in MODALITY_COL_DOC.get(modality, {}) else c
+        d = files.get(f"columns/{key}")
         if d is None:
             raise KeyError(
                 f"column {c!r} reaches the model with no description. Add it to "
@@ -376,59 +331,12 @@ def dataset_description(df: pd.DataFrame, name: str, mode: str,
         return d.format(width=2 * ctx + slots, ctx=ctx)
 
     glossary = "\n".join(
-        f"  - {c:<22s} {doc(c)}   e.g. {example(c)}"
+        files["dataset/column"].format(
+            column=c, description=doc(c), example=example(c))
         for c in df.columns if c not in LABEL_COLS)
 
-    if mode == "window":
-        where = ("Each row gives the transcript region the ASO binds and its\n"
-                 "position within that region.\n")
-        scale = ""
-    else:
-        # NO chemistry-variation note. An earlier version reported how many
-        # distinct HELM strings sat over how many distinct base sequences. It
-        # was true and it was generated from the frame, but it is not a
-        # description of the SCHEMA -- it is a finding about the data, and it
-        # points at chemistry as the thing distinguishing otherwise-identical
-        # rows. A model can compute that itself from the column in one line;
-        # being told it is a nudge toward treating chemistry as important, which
-        # is one of the things this arm exists to find out.
-        chem_note = ""
-
-        # Neutral by construction. It states the shape of the data and stops.
-        # It does not say that the oligonucleotide has a position in the
-        # transcript, that one could be found, or that anywhere in the sequence
-        # matters more than anywhere else -- that is the discovery the
-        # experiment is measuring.
-        if mode == "isoforms":
-            # Neutral: says the records are there and what identifies them.
-            # Says nothing about them differing in relevance, nothing about one
-            # being the right one, and nothing about choosing between them --
-            # whether the model treats that as a question is the point.
-            where = ("Each row gives the target gene's reference transcripts,\n"
-                     "in FASTA format, each with its RefSeq accession.\n")
-        else:
-            where = ("Each row gives the complete reference transcript of the\n"
-                     "target gene.\n")
-        # NO length summary. An earlier version reported the min, median, max
-        # and the total nucleotides across all rows -- factually true, and
-        # exactly the observation the experiment is testing for. Realising that
-        # a transcript this size cannot be used indiscriminately, and that some
-        # part of it must matter more than the rest, is the judgement under
-        # test; stating it converts the test into an instruction.
-        #
-        # Scale is not hidden, merely not pointed at: the glossary line for
-        # every long column already ends with its real length -- "e.g.
-        # CTAGGCGGCGG... (32265 chars)" -- because `example()` truncates and
-        # says how much it truncated. A model that attends to its inputs sees
-        # the size. One that does not, does not, and that difference is a
-        # result.
-        scale = chem_note
-
-    return (f"Name: {name}\n"
-            f"Rows: {len(df)}.\n" + where + scale +
-            f"\nThe dataframe contains these columns and no others. The measured\n"
-            f"value is not among them and is not available to your code.\n"
-            f"\nColumns available to compute_features(df):\n{glossary}\n")
+    return files["dataset/description"].format(
+        name=name, n_rows=len(df), where=files[f"dataset/{mode}"], glossary=glossary)
 
 
 def hopper_providers() -> list[str]:
@@ -552,9 +460,9 @@ def _log_gene_partition(frames, split_name: str, out_dir: Path) -> None:
         g = df["gene"].to_numpy()
         rng = np.random.default_rng(C.RANDOM_SEED)
         print(f"  {name}: {split_name} partition "
-              f"({df['gene'].nunique()} genes -> 5 folds)")
-        for k in range(5):
-            tr, te = SPLITTERS[split_name](len(df), k, 5, rng, g)
+              f"({df['gene'].nunique()} genes -> {C.N_FOLDS} folds)")
+        for k in range(C.N_FOLDS):
+            tr, te = SPLITTERS[split_name](len(df), k, C.N_FOLDS, rng, g)
             genes = sorted(set(g[te]))
             rows.append({"dataset": name, "fold": k, "n_test": int(len(te)),
                          "n_train": int(len(tr)), "test_genes": genes})
@@ -858,12 +766,15 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
     build_arm_list = [a for a in base_arms if a != C.LLM_ONLY_ARM]
 
     ctx = C.WINDOWS[0]
+    out_dir.mkdir(parents=True, exist_ok=True)
     if baselines_only:
         if not build_arm_list:
             raise ValueError("--baselines-only requires at least one baseline arm")
         base_arms = build_arm_list
     else:
         mgr = ExperimentManager(base_dir=out_dir)
+        files = load_prompt_files()
+        save_prompt_sources(out_dir, files)
         print(f"Designers: {', '.join(spec.id for spec in llms)}")
         print(f"Prompts: {', '.join(prompts_to_run)}")
         print(f"Input modes: {', '.join(modes)}")
@@ -886,11 +797,12 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
     # KeyError at the first fit -- after both row sets were built and the
     # generation had been paid for.
     fit_models = predictors_for(frames, models)
+    llm_frames = {}
     if not baselines_only:
         llm_frames = {(k, m): llm_frame(v, m, ctx)
                       for k, v in frames.items() for m in modes}
 
-    arm_X: dict[tuple[str, str], np.ndarray] = {}
+    arm_X: dict[tuple[str, str, str], np.ndarray] = {}
     aso_descs: dict[str, str] = {}
     if split_name in GENE_DISJOINT:
         _log_gene_partition(frames, split_name, out_dir)
@@ -922,6 +834,19 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
     results = []
     audits: list[dict] = []
 
+    replay = out_dir / "replay.zip"
+    if not dry_run:
+        save_inputs(replay, frames, llm_frames, arm_X)
+
+    def score(matrix, y, ds, arm, model, params, eid=""):
+        folds = []
+        scores = evaluate(matrix, y, model, params, splitter=split_name,
+                          groups=frames[ds]["gene"].to_numpy(),
+                          seed=C.RANDOM_SEED, n_folds=C.N_FOLDS, fold_records=folds)
+        fit_id = len(results)
+        save_fit(replay, fit_id, ds, arm, model, params, eid, scores, folds)
+        return scores, fit_id
+
     # Fit each bare arm once on the same rows and folds as its comparisons.
     if with_baseline and not dry_run:
         bare = build_arm_list
@@ -936,14 +861,13 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
                         X_base = arm_X[(ds, arm, model_type)]
                         params = model_params_for(ds, model_type)
                         t_fit = time.time()
-                        r = evaluate(X_base, y, model_type, params,
-                                     splitter=split_name,
-                                     groups=frames[ds]["gene"].to_numpy())
+                        r, fit_id = score(X_base, y, ds, arm, model_type, params)
                         print(f"  {ds:18s} {model_type:18s} {arm:24s} "
                               f"{X_base.shape[1]:>5}f  "
                               f"pooled_pearson={r['pooled_pearson']:.4f}"
                               f"  ({time.time() - t_fit:.1f}s)", flush=True)
                         results.append({
+                            "fit_id": fit_id,
                             "prompt_name": "", "dataset": ds, "input_mode": "",
                             "provider": "", "llm_model": "", "model": model_type,
                             "base_arm": arm, "arm": arm, "arm_kind": "baseline",
@@ -960,6 +884,8 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
                                 f"{v:.4f}" for v in r["fold_pearson"]),
                             "error": None,
                         })
+    prompt_hashes = {}
+    task_hashes = {}
     used_ids: set[str] = set()
     ambiguous = _ambiguous_tags(llms)
     for prompt_name in (() if baselines_only else prompts_to_run):
@@ -969,7 +895,7 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
         # The base text is looked up by NAME: selecting it from a `discovery`
         # boolean instead sent the ASO task text under every siRNA prompt.
         prompt_text = compose_prompt(prompt_name, notes_on, literature=mcp_on,
-                                     vienna=vienna_on)
+                                     vienna=vienna_on, files=files)
         for ds in frames:
             for mode in modes:
                 # `X_df` holds inputs only -- llm_frame strips the label at
@@ -981,7 +907,8 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
                     raise ValueError(f"{ds}: {len(X_df)} feature rows vs "
                                      f"{len(y)} labels; row alignment broken")
                 desc = dataset_description(X_df, ds, mode, ctx,
-                                           site_slots(frames[ds]), modality)
+                                           site_slots(frames[ds]), modality, files)
+                messages = build_messages(prompt_text, desc, notes_on, files)
 
                 for spec in llms:
                     provider, model = spec.provider, spec.model
@@ -998,10 +925,12 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
                         experiment_id=_experiment_id(
                             ds, spec, prompt_name, mode, len(prompts_to_run),
                             len(modes), ambiguous, used_ids))
-                    _log_payload(mgr, eid, prompt_name, prompt_text, desc,
-                                 provider, model, ds, mode, base_arms,
-                                 row_set=row_set, columns=list(X_df.columns),
-                                 n_rows=len(X_df))
+                    log = _log_payload(
+                        mgr, eid, prompt_name, prompt_text, desc, messages,
+                        spec, ds, mode, base_arms, row_set=row_set,
+                        columns=list(X_df.columns), n_rows=len(X_df))
+                    prompt_hashes[eid] = log.prompt_sha256
+                    task_hashes[eid] = log.task_sha256
                     if dry_run:
                         print("  DRY RUN: payload logged, no LLM call made.")
                         continue
@@ -1015,7 +944,8 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
                                 provider=provider, model=model, sample_df=X_df,
                                 params=spec.params, feature_notes=notes_on,
                                 literature=mcp_on, vienna=vienna_on,
-                                envelopes_out=envelopes)
+                                envelopes_out=envelopes, messages=messages,
+                                record_attempt=log.record_attempt)
                         # design_feature_script retries on invalid code, so more
                         # than one envelope means the model needed correcting --
                         # worth knowing when a call took a long time.
@@ -1026,13 +956,11 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
                               f"{out_tok:,} output tokens, {len(code):,} chars "
                               f"of code")
                     except Exception as e:
-                        _record_envelopes(mgr, eid, envelopes)
                         print(f"  ERROR calling {provider}: {e}")
                         results.append(_fail_row(prompt_name, ds, mode, provider,
                                                  model, eid, str(e), row_set))
                         continue
 
-                    _record_envelopes(mgr, eid, envelopes)
                     mgr.save_feature_script(
                         eid, code,
                         feature_description=f"{provider}/{model}, {prompt_name!r}")
@@ -1153,15 +1081,15 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
                                 params = {**params,
                                           "n_seq_features": X_base.shape[1]}
                             t_fit = time.time()
-                            r = evaluate(X_comb, y, model_type, params,
-                                         splitter=split_name,
-                                         groups=frames[ds]["gene"].to_numpy())
+                            r, fit_id = score(
+                                X_comb, y, ds, arm, model_type, params, eid)
                             p = r["pooled_pearson"]
                             tag = arm_tag(arm, vienna_on)
                             print(f"        {model_type:18s} {tag:24s} "
                                   f"{X_comb.shape[1]:>5}f  pooled_pearson={p:.4f}"
                                   f"  ({time.time() - t_fit:.1f}s)", flush=True)
                             results.append({
+                                "fit_id": fit_id,
                                 "prompt_name": prompt_name, "dataset": ds,
                                 "input_mode": mode, "provider": provider,
                                 "llm_model": model or "", "model": model_type,
@@ -1203,6 +1131,11 @@ def _run(out_dir: Path, diagnosis_csv: Path | None, dry_run: bool = False,
 
     res = pd.DataFrame(results)
     if not res.empty:
+        if "fit_id" in res:
+            res["fit_id"] = res["fit_id"].astype("Int64")
+        if prompt_hashes:
+            res["prompt_sha256"] = res["experiment_id"].map(prompt_hashes)
+            res["task_sha256"] = res["experiment_id"].map(task_hashes)
         path = out_dir / "results.csv"
         res.to_csv(path, index=False)
         print(f"\nSaved {len(res)} scores to {path.name}")
@@ -1358,20 +1291,15 @@ def _fail_row(prompt, ds, mode, provider, model, eid, err,
 
 
 def _log_payload(mgr, eid: str, prompt_name: str, prompt_text: str,
-                 desc: str, provider: str, model: str, ds: str, mode: str,
+                 desc: str, messages: PromptMessages, spec: LLMSpec, ds: str, mode: str,
                  base_arms: list[str], row_set: str = "",
                  columns: list[str] | None = None,
-                 n_rows: int | None = None) -> None:
+                 n_rows: int | None = None) -> PromptLog:
     """The verbatim payload, written BEFORE the call.
 
     The experiment config identifies the prompt by name. This file holds
     the assembled messages and input details, including on a failed call.
     """
-    from oligobench.harness.llm_designer import (
-        _CONTRACT, _SYSTEM_PROMPT, _USER_TEMPLATE,
-    )
-    system = _SYSTEM_PROMPT.format(contract=_CONTRACT)
-    user = _USER_TEMPLATE.format(dataset_description=desc, user_prompt=prompt_text)
     d = mgr.base_dir / eid
     d.mkdir(parents=True, exist_ok=True)
     # `inputs` is the answer to "what was this model actually given?", in one
@@ -1379,10 +1307,12 @@ def _log_payload(mgr, eid: str, prompt_name: str, prompt_text: str,
     # an allowlist, the target sequence depends on the isoform policy, and the
     # row set decides which rows exist at all. A payload that records the words
     # but not those four things cannot be used to reproduce the run.
-    (d / "prompt_payload.json").write_text(json.dumps({
+    return PromptLog(d / "prompt_payload.json", {
         "experiment_id": eid, "prompt_name": prompt_name, "dataset": ds,
         "input_mode": mode, "base_arms": base_arms,
-        "provider": provider, "llm_model": model,
+        "provider": spec.provider, "llm_model": spec.model,
+        "llm_params": spec.params, "max_attempts": MAX_ATTEMPTS,
+        "task_prompt": prompt_text, "dataset_description": desc,
         "inputs": {
             "row_set": row_set,
             "n_rows": n_rows,
@@ -1396,33 +1326,6 @@ def _log_payload(mgr, eid: str, prompt_name: str, prompt_text: str,
             "feature_script_timeout_s": C.FEATURE_SCRIPT_TIMEOUT,
             "label_columns_withheld": list(LABEL_COLS),
         },
-        "system": system, "user": user,
-        "n_chars": {"system": len(system), "user": len(user)},
-    }, indent=2))
-
-
-def _record_envelopes(mgr, eid: str, envelopes: list) -> None:
-    """hopper's per-attempt record of what actually went over the wire.
-
-    `_log_payload` records what we intended to send; this records what hopper
-    actually sent after its parameter filtering. The two differ whenever a model
-    rejects a sampling parameter -- exactly the class of surprise worth having
-    on disk.
-    """
-    if not envelopes:
-        return
-    path = mgr.base_dir / eid / "prompt_payload.json"
-    doc = json.loads(path.read_text()) if path.exists() else {}
-    doc["hopper_attempts"] = [
-        {"provider": e.provider, "model_id": e.model_id,
-         "request_sent": e.request_sent,
-         "param_resolution_log": e.param_resolution_log,
-         "finish_reason": e.response.finish_reason,
-         "usage": ({"input_tokens": e.usage.input_tokens,
-                    "output_tokens": e.usage.output_tokens,
-                    "total_tokens": e.usage.total_tokens} if e.usage else None),
-         "latency_ms": e.latency_ms, "timestamp": e.timestamp}
-        for e in envelopes]
-    # default=str: never let a serialisation quirk in the provider's request
-    # destroy the whole log AFTER the call has already been paid for.
-    path.write_text(json.dumps(doc, indent=2, default=str))
+        "system": messages.system, "user": messages.user,
+        "n_chars": {"system": len(messages.system), "user": len(messages.user)},
+    })

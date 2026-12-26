@@ -1,0 +1,1 @@
+the ASO in HELM notation, e.g. RNA1{{[cEt](G)[sp].d(A)[sp]}} -- one sugar(base)linkage triplet per residue, 5'->3', dot-separated inside RNA1{{...}}. `d` is a DNA sugar and a bracketed tag such as [cEt], [moe] or [lna] is a modified one; the bracketed tag after each residue is the linkage to the next. The base letters inside the parentheses, read in order, are the ASO's sequence

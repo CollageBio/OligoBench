@@ -1,0 +1,2 @@
+# Preserve the exact bytes of prompt components, including joining blank lines.
+src/oligobench/prompts/**/*.md -text whitespace=-blank-at-eof

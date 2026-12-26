@@ -1,0 +1,1 @@
+the ASO's bases, 5'->3', DNA alphabet

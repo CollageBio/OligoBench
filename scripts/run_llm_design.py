@@ -430,6 +430,9 @@ def main() -> int:
         "row_set": row_set,
         "base_arms": arms,
         "split": args.split or C.SPLIT,
+        "split_seed": C.RANDOM_SEED,
+        "n_folds": C.N_FOLDS,
+        "window_context": C.WINDOWS[0],
         "baselines_only": args.baselines_only,
         "aso_chemistry": C.ASO_CHEMISTRY if args.chemistry is None else args.chemistry,
     }

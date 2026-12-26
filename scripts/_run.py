@@ -68,7 +68,8 @@ def _code_hash() -> str:
     """One hash over the experiment package, so a run identifies its own code."""
     pkg = ROOT / "src" / "oligobench"
     h = hashlib.sha256()
-    for f in sorted(pkg.rglob("*.py")):
+    sources = [*pkg.rglob("*.py"), *pkg.glob("prompts/*/*.md")]
+    for f in sorted(sources):
         h.update(f.relative_to(pkg).as_posix().encode())
         h.update(f.read_bytes())
     return h.hexdigest()[:16]
@@ -78,7 +79,8 @@ def _versions() -> dict[str, str]:
     from importlib.metadata import PackageNotFoundError, version
     out = {}
     for pkg in ("oligobench", "medicalsphere-hopper", "anthropic", "openai",
-                "google-genai", "numpy", "pandas", "scikit-learn", "ViennaRNA"):
+                "google-genai", "numpy", "pandas", "scipy", "scikit-learn",
+                "xgboost", "catboost", "torch", "lightning", "ViennaRNA"):
         try:
             out[pkg] = version(pkg)
         except PackageNotFoundError:

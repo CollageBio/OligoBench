@@ -104,6 +104,42 @@ you omit `--llms`.
 scripts/run_experiment.sh llm-design --list-llms
 ```
 
+### 5. Inspect and customize prompts
+
+Edit the Markdown files in [`src/oligobench/prompts/`](src/oligobench/prompts/).
+Each run reads them once, so you can change the wording between runs without
+editing Python or reinstalling OligoBench.
+
+| To change | Edit |
+|---|---|
+| ASO discovery opening | [`tasks/discovery_aso.md`](src/oligobench/prompts/tasks/discovery_aso.md) |
+| siRNA discovery opening | [`tasks/discovery_sirna.md`](src/oligobench/prompts/tasks/discovery_sirna.md) |
+| Instructions shared by both discovery tasks | [`tasks/discovery_shared.md`](src/oligobench/prompts/tasks/discovery_shared.md) |
+| Located-site task | [`tasks/feature_design.md`](src/oligobench/prompts/tasks/feature_design.md) |
+| System, user and retry messages and output requirements | [`messages/`](src/oligobench/prompts/messages/) |
+| Environment, literature and feature notes | [`addenda/`](src/oligobench/prompts/addenda/) |
+| Dataset description and column definitions | [`dataset/`](src/oligobench/prompts/dataset/) and [`columns/`](src/oligobench/prompts/columns/) |
+
+Keep template placeholders such as `{contract}`, `{dataset_description}` and
+`{user_prompt}` intact. Whitespace and line breaks are part of the prompt.
+Preview the messages for a dataset without calling a model.
+
+```bash
+uv run python scripts/show_prompts.py --modality aso --dataset hwang_2024_1 --composed
+```
+
+Repeat the dry run in section 4 and review each `prompt_payload.json` before
+running the live comparison. Both dry and live design runs save the Markdown
+files in `prompt_sources.zip`. To revisit an earlier version, extract that
+archive into `src/oligobench/prompts/` in a separate checkout of the recorded
+commit. For live runs, `hopper_attempts` in each payload records the messages
+for each attempt, including retries.
+
+In `results.csv`, compare `task_sha256` for the task and its addenda across
+datasets. Compare `prompt_sha256` for the complete initial system and user
+messages, including the dataset description. The same prompt name can have
+different wording across runs.
+
 ## Currently supported datasets
 
 The activity datasets come from [OligoGym](https://github.com/Roche/OligoGym).
@@ -152,6 +188,10 @@ scripts/run_experiment.sh report --run results/oligobench/RUN_FOLDER
 
 Each scored run stores scores in `results.csv`, settings and software versions
 in `run.json`, and progress and warnings in `console.log`.
+
+Scored `llm-design` runs also save `replay.zip`, including baseline-only runs.
+Use the `fit_id` in `results.csv` to [recheck a score](scripts/README.md#rechecking-a-score)
+from the saved labels, splits and predictions without another API call or model fit.
 
 The report shows mean test Pearson correlation (PCC) across five random
 splits. A positive `delta` means the added features improved PCC over the

@@ -30,6 +30,7 @@ RESULTS = ROOT / "results" / "oligobench"
 DATASETS: list[str] = ["mcquisten_2007_1", "hwang_2024_1"]
 
 RANDOM_SEED = 42
+N_FOLDS = 5
 
 # --- binding-site search ---------------------------------------------------
 

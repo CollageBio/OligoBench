@@ -201,6 +201,7 @@ baseline looks like this.
 ```text
 2026-12-20_173305__baseline__aso__RandomForest/
 ├── results.csv
+├── replay.zip
 ├── run.json
 └── console.log
 ```
@@ -227,19 +228,45 @@ scripts/run_experiment.sh report
 | `console.log` | Progress, dataset coverage, warnings and fit summaries |
 | `gene_disjoint_folds.json` | Held-out genes for each fold when using a gene-disjoint split |
 | `site_discovery.csv` | Summary of generated-script audits when available |
+| `prompt_sources.zip` | Markdown sources read at the start of a design or dry run, including uncommitted edits |
+| `replay.zip` | Local scoring inputs and fold predictions for scored `llm-design` runs, including `--baselines-only` |
 
 The binding-site stage produces `binding_site_diagnosis.csv`, `gene_coverage.csv`
 and `gene_fasta_availability.csv` for downstream use.
 
 For a design score, `experiment_id` names its subfolder. Each folder contains
 `config.json` for the experiment identity and status, and `prompt_payload.json`
-for the assembled messages and input details. When available, `hopper_attempts`
-in the payload records requests, parameter resolution and usage. Dry runs
-prepare these folders without calling a provider.
+for the initial system and user messages, composed task, dataset description
+and settings. Each entry in `hopper_attempts` records the messages passed to
+Hopper before the call, including any corrective message. Returned text,
+validation errors and provider request details are saved when available.
+Streaming and provider-managed tools can limit what the adapter exposes.
+Dry runs prepare the initial messages without calling a provider.
 
 A successful generation can also produce `feature_script.py`, `features.npz`
 (matrix and ordered names), `feature_notes.csv` and `site_discovery.json`.
 Literature-enabled runs record tool activity in `mcp_calls.json`.
+
+### Rechecking a score
+
+Use `dataset` and `fit_id` from a scored row of `results.csv` to find the
+corresponding files in `replay.zip`. Keep the archive private if the inputs
+are sensitive. It includes the local scoring labels, which are excluded
+from the prompt.
+
+- `<dataset>/y.npy` holds labels in row order. `rows.csv` holds the groups
+  and any available site annotations.
+- `<dataset>/<input_mode>.json` records the input frame for generated code.
+  To recover a column, read `values[i]` for each `i` in its `indices` array.
+- `<dataset>/baseline/<model>/<base_arm>.npy` holds the baseline matrix when
+  present. The experiment folder stores the generated matrix in `features.npz`.
+- `fits/<fit_id>/fit.json` records the predictor settings and unrounded scores.
+  Each numbered fold contains `train.npy`, `test.npy` and `pred.npy`. Compute
+  the correlation between `y[test]` and `pred` for each fold, then average the
+  fold correlations to reproduce the reported score.
+
+These files let you check a result without repeating a generation or fit.
+Fresh API responses and stochastic model fits can vary.
 
 ### Reading the results
 

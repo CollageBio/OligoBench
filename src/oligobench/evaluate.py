@@ -29,7 +29,7 @@ def oligogym_random_fold(n: int, k: int, rng: np.random.Generator):
 
 def evaluate(X, y, model_type: str, model_params: dict | None,
              n_folds: int = 5, seed: int = C.RANDOM_SEED,
-             splitter: str | None = None, groups=None) -> dict:
+             splitter: str | None = None, groups=None, *, fold_records=None) -> dict:
     """Fit and score one feature matrix under the configured splitting rule.
 
     Pooled means one correlation over the whole test fold, ignoring which gene
@@ -40,6 +40,9 @@ def evaluate(X, y, model_type: str, model_params: dict | None,
     which defaults to the OligoGym protocol so existing runs are unchanged.
     `groups` is the per-row gene symbol, required by grouped rules and ignored
     by the rest.
+
+    When supplied, fold_records collects the exact train/test row indices and
+    predictions for replay without changing the model fit or the scores.
 
     The returned dict records which rule produced it, so a results row can
     never be read as if it came from a different protocol.
@@ -78,6 +81,8 @@ def evaluate(X, y, model_type: str, model_params: dict | None,
         m = cls(task="regression", **(model_params or {}))
         m.fit(X[tr], y[tr])
         pred = m.predict(X[te])
+        if fold_records is not None:
+            fold_records.append((tr, te, np.asarray(pred).copy()))
         pooled_p.append(pearsonr(y[te], pred)[0])
         pooled_s.append(spearmanr(y[te], pred)[0])
 
