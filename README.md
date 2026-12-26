@@ -63,34 +63,46 @@ scripts/run_experiment.sh report
 
 ### 4. Run an LLM feature design experiment
 
-First, add your [provider's API key](#llm-api-keys) to `.env` and make sure
-your account can access the model. List the configured models and their settings.
+Pass the model directly to `--llms` as `provider/model-id`. This ASO discovery
+example uses Gemini 3.8 Flash to design features and `RandomForestModel` to
+score them.
+
+**Dry run** (no API key required)
+
+Preview the prompts and input descriptions in each dataset's
+`prompt_payload.json` without calling Gemini or fitting a predictor.
+
+```bash
+scripts/run_experiment.sh llm-design --discovery --modality aso \
+  --llms google/gemini-3.8-flash --dry-run --models RandomForestModel
+```
+
+The `not in the roster` notice is expected for this model. OligoBench uses
+the shared defaults from [`configs/llms.yaml`](configs/llms.yaml) plus any
+`--llm-param` overrides.
+
+**Live run with a baseline**
+
+Set [`GEMINI_API_KEY`](#llm-api-keys) in `.env` and make sure your account
+can access the model. **This step makes billable API calls and executes
+generated Python locally.** The `--with-baseline` flag refits the baseline
+on the same rows and splits for a direct comparison.
+
+```bash
+scripts/run_experiment.sh llm-design --discovery --modality aso \
+  --llms google/gemini-3.8-flash --with-baseline --models RandomForestModel
+scripts/run_experiment.sh report
+```
+
+For siRNA, use `--modality sirna` in both commands.
+
+**Optional** — List the models and settings in [`configs/llms.yaml`](configs/llms.yaml).
+The `models` section defines the list, and `run` selects the default when
+you omit `--llms`.
 
 ```bash
 scripts/run_experiment.sh llm-design --list-llms
 ```
-
-Replace `openai/your-model-id` with your chosen `provider/model-id`. The dry run
-saves the prompts and input descriptions in `prompt_payload.json` for each
-dataset without making an API call or fitting a predictor.
-
-```bash
-DESIGNER="openai/your-model-id"
-scripts/run_experiment.sh llm-design --discovery --modality aso --llms "$DESIGNER" --dry-run --models RandomForestModel
-```
-
-In the same shell, run the comparison. **This step makes billable API calls
-and executes generated Python locally.** For siRNA, use `--modality sirna`
-in both the dry run and the live run.
-
-```bash
-scripts/run_experiment.sh llm-design --discovery --modality aso --llms "$DESIGNER" --with-baseline --models RandomForestModel
-scripts/run_experiment.sh report
-```
-
-`--llms` selects the model that designs features. `--models` selects the
-predictor that scores them. `--with-baseline` refits the baseline in the same
-run so both predictions use identical rows and splits.
 
 ## Currently supported datasets
 
