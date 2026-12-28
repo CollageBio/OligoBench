@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,6 +59,64 @@ def dataset_genes(datasets: list[str]) -> dict[str, list[str]]:
                  .loc[lambda s: ~s.str.lower().isin(skip)])
         out[name] = sorted(set(genes))
     return out
+
+
+class FetchProgress:
+    """Report each gene as NCBI is asked for it.
+
+    NCBI is rate limited, so a full fetch takes minutes; without this a slow
+    fetch and a stalled one look the same. On a terminal one bar line is redrawn
+    in place. Anywhere else -- a pipe, a log file, CI -- a carriage return would
+    not redraw, so each finished gene gets a line of its own instead.
+    """
+
+    BAR_WIDTH = 24
+
+    def __init__(self, total: int) -> None:
+        self.total = total
+        self.done = 0
+        self.failed = 0
+        self.started = time.monotonic()
+        self.live = sys.stdout.isatty()
+        self._drawn = 0
+
+    def elapsed(self) -> str:
+        minutes, seconds = divmod(int(time.monotonic() - self.started), 60)
+        return f"{minutes}m{seconds:02d}s"
+
+    def __call__(self, gene: str, result: dict | None) -> None:
+        """`result` is None when `gene` is about to be fetched, its outcome after."""
+        if result is not None:
+            self.done += 1
+            self.failed += result.get("status") != "success"
+
+        if not self.live:
+            if result is not None:
+                width = len(str(self.total))
+                status = "ok" if result.get("status") == "success" else "failed"
+                print(f"  [{self.done:{width}d}/{self.total}] {gene}: {status}",
+                      flush=True)
+            return
+
+        filled = self.BAR_WIDTH * self.done // self.total
+        line = (f"  [{'#' * filled}{'-' * (self.BAR_WIDTH - filled)}] "
+                f"{self.done}/{self.total} ({100 * self.done // self.total}%)"
+                f"  {self.elapsed()}")
+        if self.failed:
+            line += f"  {self.failed} failed"
+        if result is None:
+            line += f"  fetching {gene}"
+        # Never reach the last column: a wrapped line cannot be redrawn in place.
+        line = line[:max(shutil.get_terminal_size().columns - 1, 1)]
+        sys.stdout.write("\r" + line.ljust(self._drawn))
+        sys.stdout.flush()
+        self._drawn = len(line)
+
+    def close(self) -> None:
+        """End the bar line, so whatever prints next starts on a fresh one."""
+        if self.live and self._drawn:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
 
 
 def main() -> int:
@@ -111,12 +171,18 @@ def main() -> int:
 
     print(f"\nfetching {len(targets)} gene(s) from NCBI...")
     dl = NCBIGeneDownloader(output_dir=cache)
-    results = dl.batch_download_genes(targets, force=a.force)
+    progress = FetchProgress(len(targets))
+    try:
+        results = dl.batch_download_genes(
+            targets, force=a.force, progress=progress)
+    finally:
+        progress.close()
 
     ok = [g for g, r in results.items() if r.get("status") == "success"]
     failed = {g: r.get("message", "") for g, r in results.items()
               if r.get("status") != "success"}
-    print(f"\nfetched {len(ok)}, failed {len(failed)}")
+    print(f"\nsuccessfully fetched {len(ok)} of {len(results)} gene(s) "
+          f"in {progress.elapsed()}, {len(failed)} failed")
     for g, msg in sorted(failed.items()):
         print(f"  {g}: {msg[:110]}")
 

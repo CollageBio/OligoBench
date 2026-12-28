@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +222,7 @@ class NCBIGeneDownloader:
         symbols: list[str],
         organism: str = "human",
         force: bool = False,
+        progress: Callable[[str, dict[str, Any] | None], None] | None = None,
     ) -> dict[str, Any]:
         """
         Download transcripts for a list of gene symbols.
@@ -230,6 +232,10 @@ class NCBIGeneDownloader:
         symbols:  List of gene symbols.
         organism: Organism applied to all symbols.
         force:    Re-download already-cached files.
+        progress: Optional reporting hook. Called as ``progress(symbol, None)``
+                  just before a symbol is fetched and as
+                  ``progress(symbol, result)`` once it has finished, where
+                  ``result`` is that symbol's entry in the returned dict.
 
         Returns
         -------
@@ -239,6 +245,8 @@ class NCBIGeneDownloader:
         """
         results: dict[str, Any] = {}
         for symbol in symbols:
+            if progress is not None:
+                progress(symbol, None)
             try:
                 path = self.download_gene_transcripts(
                     symbol, organism, force=force
@@ -246,6 +254,8 @@ class NCBIGeneDownloader:
                 results[symbol] = {"status": "success", "path": str(path)}
             except Exception as exc:
                 results[symbol] = {"status": "error", "message": str(exc)}
+            if progress is not None:
+                progress(symbol, results[symbol])
         return results
 
     # ------------------------------------------------------------------

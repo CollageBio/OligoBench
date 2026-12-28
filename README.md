@@ -41,6 +41,9 @@ from NCBI. Subsequent runs reuse cached files.
 scripts/run_experiment.sh fetch-transcripts
 ```
 
+Transcripts are saved to `~/.cache/oligobench/transcripts/`, one FASTA file per
+target gene (for example `MAPT.fna`).
+
 ### 3. Run the baselines
 
 Each baseline uses a random forest to predict activity from the oligonucleotide
